@@ -188,6 +188,31 @@ export const onRequest = async ({ request, env }: PagesHandlerContext) => {
       }, env);
       return respond(result, 200);
     }
+    // PATCH /partners/:id - Edit mitra data (admin only)
+    const partnerEditMatch = path.match(/^\/partners\/([^\/]+)$/);
+    if (method === 'PATCH' && partnerEditMatch) {
+      requireRole(actor, ['super_admin', 'sales_admin']);
+      const partnerId = partnerEditMatch[1];
+      const body = await readJson<{ businessName?: string; address?: string; tierId?: string }>(request);
+      const result = await mutateState((draft) => {
+        const partner = draft.partners.find((item: typeof draft.partners[0]) => item.id === partnerId);
+        if (!partner) throw httpError(404, 'Mitra tidak ditemukan');
+        const businessName = String(body.businessName ?? '').trim();
+        const address = String(body.address ?? '').trim();
+        const tierId = String(body.tierId ?? '').trim();
+        if (!businessName) throw httpError(400, 'Nama bisnis wajib diisi');
+        if (!address) throw httpError(400, 'Alamat wajib diisi');
+        if (!tierId) throw httpError(400, 'Tier wajib dipilih');
+        const tierExists = draft.tiers.find((t: typeof draft.tiers[0]) => t.id === tierId);
+        if (!tierExists) throw httpError(400, 'Tier tidak valid');
+        partner.businessName = businessName;
+        partner.address = address;
+        partner.tierId = tierId;
+        draft.auditLogs.unshift({ id: `audit-partner-edit-${Date.now()}`, actorUserId: actor.id, action: 'PARTNER_DATA_UPDATED', entityType: 'partner', entityId: partnerId, newValue: { businessName, address, tierId }, timestamp: new Date().toISOString() });
+      }, env);
+      return respond({ success: true }, 200);
+    }
+
 
     if (method === 'POST' && path === '/orders') {
       const body = await readJson<{ partnerId?: string; shippingAddress: string; requestedDeliveryDate?: string; expedition?: ExpeditionType; notes?: string; items: { productId: string; qty: number; packageWeightGram?: 250 | 500 | 1000; packageLabel?: string; notes?: string }[] }>(request);

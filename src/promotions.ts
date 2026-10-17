@@ -2,7 +2,8 @@ import type { Product } from './domain';
 
 export interface ProductPromotion {
   productId: string;
-  percent: number;
+  percent?: number;
+  amount?: number;
   label: string;
   startsAt: string;
   endsAt: string;
@@ -26,19 +27,51 @@ export const august2026PromotionStartsAt = '2026-08-01T00:00:00+07:00';
 export const august2026PromotionEndsAt = '2026-08-31T23:59:59+07:00';
 
 export const august2026ProductPromotions: ProductPromotion[] = [
-  { productId: 'prd-prs-003', percent: 8, label: 'Promo Agustus 8%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt },
-  { productId: 'prd-prs-004', percent: 8, label: 'Promo Agustus 8%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt },
-  { productId: 'prd-prs-009', percent: 18, label: 'Promo Agustus 18%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt },
-  { productId: 'prd-jrh-007', percent: 8, label: 'Promo Agustus 8%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt },
-  { productId: 'prd-jrh-001', percent: 8, label: 'Promo Agustus 8%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt },
-  { productId: 'prd-tls-006', percent: 8, label: 'Promo Agustus 8%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt },
-  { productId: 'prd-tls-004', percent: 8, label: 'Promo Agustus 8%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt },
-  { productId: 'prd-tls-002', percent: 8, label: 'Promo Agustus 8%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt },
+  { productId: 'prd-prs-003', percent: 9, label: 'Promo Agustus 9%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt }, // Babat Sapi Ungkep
+  { productId: 'prd-prs-011', percent: 19, label: 'Promo Agustus 19%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt }, // Lidah Sapi Ungkep
+  { productId: 'prd-prs-009', percent: 19, label: 'Promo Agustus 19%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt }, // Hati Sapi Ungkep
+  { productId: 'prd-jrh-007', percent: 9, label: 'Promo Agustus 9%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt }, // Kikil Sapi
+  { productId: 'prd-jrh-001', percent: 9, label: 'Promo Agustus 9%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt }, // Hati Sapi
+  { productId: 'prd-jrh-002', percent: 19, label: 'Promo Agustus 19%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt }, // Lidah Sapi
+  { productId: 'prd-tls-001', percent: 9, label: 'Promo Agustus 9%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt }, // Buntut Super / Center Cut
+  { productId: 'prd-tls-002', percent: 9, label: 'Promo Agustus 9%', startsAt: august2026PromotionStartsAt, endsAt: august2026PromotionEndsAt }, // Buntut Reg. / Oxtail
+];
+
+
+export const september2026PromotionStartsAt = '2026-09-01T00:00:00+07:00';
+export const september2026PromotionEndsAt = '2026-09-30T23:59:59+07:00';
+
+export const september2026ProductPromotions: ProductPromotion[] = [
+  { productId: 'prd-prs-003', percent: 9, label: 'Promo September 9%', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Babat Sapi Ungkep
+  { productId: 'prd-prs-011', percent: 19, label: 'Promo September 19%', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Lidah Sapi Ungkep
+  { productId: 'prd-prs-009', percent: 19, label: 'Promo September 19%', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Hati Sapi Ungkep
+  { productId: 'prd-jrh-007', percent: 9, label: 'Promo September 9%', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Kikil Sapi
+  { productId: 'prd-jrh-001', percent: 9, label: 'Promo September 9%', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Hati Sapi
+  { productId: 'prd-jrh-002', percent: 19, label: 'Promo September 19%', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Lidah Sapi
+  { productId: 'prd-tls-001', percent: 9, label: 'Promo September 9%', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Buntut Super / Center Cut
+  { productId: 'prd-tls-002', percent: 9, label: 'Promo September 9%', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Buntut Reg. / Oxtail
+  { productId: 'prd-sfd-014', amount: 5000, label: 'Promo September Rp5.000', startsAt: september2026PromotionStartsAt, endsAt: september2026PromotionEndsAt }, // Lele Marinasi
+];
+
+export const october2026PromotionStartsAt = '2026-10-01T00:00:00+07:00';
+export const october2026PromotionEndsAt = '2026-10-31T23:59:59+07:00';
+
+export const october2026ProductPromotions: ProductPromotion[] = [
+  { productId: 'prd-prs-015', percent: 10, label: 'Promo Oktober 10%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Usus Sapi Ungkep
+  { productId: 'prd-prs-004', percent: 5, label: 'Promo Oktober 5%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Bakso Sapi
+  { productId: 'prd-prs-009', percent: 20, label: 'Promo Oktober 20%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Hati Sapi Ungkep
+  { productId: 'prd-jrh-007', percent: 10, label: 'Promo Oktober 10%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Kikil Sapi
+  { productId: 'prd-jrh-001', percent: 10, label: 'Promo Oktober 10%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Hati Sapi
+  { productId: 'prd-jrh-013', percent: 20, label: 'Promo Oktober 20%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Cingur Sapi
+  { productId: 'prd-tls-001', percent: 10, label: 'Promo Oktober 10%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Buntut Super / Center Cut
+  { productId: 'prd-tls-002', percent: 10, label: 'Promo Oktober 10%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Buntut Reg. / Oxtail
 ];
 
 export const productPromotions: ProductPromotion[] = [
   ...july2026ProductPromotions,
   ...august2026ProductPromotions,
+  ...september2026ProductPromotions,
+  ...october2026ProductPromotions,
 ];
 
 export function getActiveProductPromotion(productId: string, now: Date = new Date()) {
@@ -53,7 +86,7 @@ export function isProductOnPromo(productId: string, now: Date = new Date()) {
 export function applyProductPromotion(price: number, productId: string, now: Date = new Date()) {
   const promo = getActiveProductPromotion(productId, now);
   if (!promo || price <= 0) return { price, normalPrice: price, discountAmount: 0, promo: undefined };
-  const discountAmount = Math.round(price * (promo.percent / 100));
+  const discountAmount = promo.amount ?? Math.round(price * ((promo.percent ?? 0) / 100));
   return { price: Math.max(0, price - discountAmount), normalPrice: price, discountAmount, promo };
 }
 

@@ -1109,10 +1109,12 @@ function Partners({ state, token, refresh }: { state: AppState; token: string; r
   const partners = state.partners.filter(isRealPartner).sort((a, b) => a.businessName.localeCompare(b.businessName, 'id', { sensitivity: 'base' }));
   const requestRegistrations = [...(state.partnerRegistrations ?? [])].filter((item) => item.status === 'new').sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
   const [selectedRegistration, setSelectedRegistration] = useState<PartnerRegistrationSubmission | null>(null);
+  const [selectedPartner, setSelectedPartner] = useState<typeof state.partners[0] | null>(null);
   return <div className="grid">
     <div className="card mobile-card-table"><div className="products-catalog-head"><div><h3>Request Calon Mitra</h3><p className="footer-note">Status request bisa diklik untuk membuka popup approve atau reject.</p></div><span className="area-pill">{requestRegistrations.length} request</span></div><div className="table-wrap responsive-table"><table><thead><tr><th>Usaha</th><th>PIC</th><th>Lokasi</th><th>Minat</th><th>Submit</th><th>Status</th></tr></thead><tbody>{requestRegistrations.length ? requestRegistrations.map((item) => <tr key={item.id}><td data-label="Usaha"><b>{item.businessName}</b><br /><small>{item.businessType || '-'}</small></td><td data-label="PIC">{item.ownerName}<br /><small>{item.phone}{item.email ? ` • ${item.email}` : ''}</small></td><td data-label="Lokasi">{item.city}<br /><small>{item.province}</small></td><td data-label="Minat">{item.interestedTier || '-'}</td><td data-label="Submit">{new Date(item.submittedAt).toLocaleDateString('id-ID')}</td><td data-label="Status"><button type="button" className="status-button status pending" onClick={() => setSelectedRegistration(item)}>{item.status === 'new' ? 'request' : item.status}</button></td></tr>) : <tr><td colSpan={6} style={{ textAlign: 'center' }}>Belum ada request pendaftaran mitra.</td></tr>}</tbody></table></div></div>
-    <div className="card mobile-card-table"><h3>Data Mitra</h3><p className="footer-note">Menampilkan database mitra asli Wahyu Beef. Mitra dummy sudah dihapus dari data live.</p><div className="table-wrap responsive-table"><table><thead><tr><th>Kode</th><th>Nama Bisnis</th><th>Tier</th><th>Kontak</th><th>Area</th><th>Termin</th><th>Status</th></tr></thead><tbody>{partners.map((p) => <tr key={p.id}><td data-label="Kode">{p.partnerCode}</td><td data-label="Nama Bisnis"><b>{p.businessName}</b><br /><small>{p.address}</small></td><td data-label="Tier">{tierName(state, p.tierId)}</td><td data-label="Kontak">{p.contactPerson}<br /><small>{p.phone}</small></td><td data-label="Area">{p.city}<br /><small>{p.province || '-'}</small></td><td data-label="Termin">{p.paymentTermDays} hari</td><td data-label="Status"><span className={`status ${p.status === 'active' ? 'delivered' : 'cancelled'}`}>{p.status}</span></td></tr>)}</tbody></table></div></div>
+    <div className="card mobile-card-table"><h3>Data Mitra</h3><p className="footer-note">Klik pada nama mitra untuk edit data. Menampilkan database mitra asli Wahyu Beef.</p><div className="table-wrap responsive-table"><table><thead><tr><th>Kode</th><th>Nama Bisnis</th><th>Tier</th><th>Kontak</th><th>Area</th><th>Termin</th><th>Status</th></tr></thead><tbody>{partners.map((p) => <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => setSelectedPartner(p)}><td data-label="Kode">{p.partnerCode}</td><td data-label="Nama Bisnis"><b>{p.businessName}</b><br /><small>{p.address}</small></td><td data-label="Tier">{tierName(state, p.tierId)}</td><td data-label="Kontak">{p.contactPerson}<br /><small>{p.phone}</small></td><td data-label="Area">{p.city}<br /><small>{p.province || '-'}</small></td><td data-label="Termin">{p.paymentTermDays} hari</td><td data-label="Status"><span className={`status ${p.status === 'active' ? 'delivered' : 'cancelled'}`}>{p.status}</span></td></tr>)}</tbody></table></div></div>
     {selectedRegistration && <PartnerRegistrationDecisionModal token={token} registration={selectedRegistration} onClose={() => setSelectedRegistration(null)} onDone={async () => { setSelectedRegistration(null); await refresh(); }} />}
+    {selectedPartner && <PartnerEditModal state={state} token={token} partner={selectedPartner} onClose={() => setSelectedPartner(null)} onDone={async () => { setSelectedPartner(null); await refresh(); }} />}
   </div>;
 }
 
@@ -1134,6 +1136,40 @@ function PartnerRegistrationDecisionModal({ token, registration, onClose, onDone
   }
   return <div className="modal-backdrop"><div className="modal"><div className="modal-head"><div><h3>Review Request Mitra</h3><p>{registration.businessName} • {registration.ownerName}</p></div><button className="notification-x" type="button" onClick={onClose}><X size={18} /></button></div><div className="grid cols-2"><div className="field"><label>WhatsApp</label><input className="input" readOnly value={registration.phone} /></div><div className="field"><label>Email</label><input className="input" readOnly value={registration.email || '-'} /></div><div className="field"><label>Lokasi</label><input className="input" readOnly value={`${registration.city}, ${registration.province}`} /></div><div className="field"><label>Minat Tier</label><input className="input" readOnly value={registration.interestedTier || '-'} /></div><div className="field registration-wide"><label>Alamat</label><textarea readOnly rows={2} value={registration.address} /></div><div className="field registration-wide"><label>Catatan Admin</label><textarea rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Opsional: alasan approve/reject atau catatan follow up" /></div></div>{message && <div className="notice warning">{message}</div>}<div className="actions" style={{ justifyContent: 'flex-end', marginTop: 16 }}><button className="btn" disabled={saving} onClick={() => decide('contacted')}>Tandai Contacted</button><button className="btn danger" disabled={saving} onClick={() => decide('rejected')}>Reject</button><button className="btn success" disabled={saving} onClick={() => decide('approved')}>Approve</button></div></div></div>;
 }
+
+function PartnerEditModal({ state, token, partner, onClose, onDone }: { state: AppState; token: string; partner: typeof state.partners[0]; onClose: () => void; onDone: () => Promise<void> }) {
+  const [businessName, setBusinessName] = useState(partner.businessName);
+  const [address, setAddress] = useState(partner.address);
+  const [tierId, setTierId] = useState(partner.tierId);
+  const [message, setMessage] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  async function save() {
+    setSaving(true);
+    setMessage('');
+    try {
+      const res = await fetch(`/api/v1/partners/${partner.id}`, {
+        method: 'PATCH',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ businessName: businessName.trim(), address: address.trim(), tierId })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ message: 'Network error' }));
+        throw new Error(err.message || `Error ${res.status}`);
+      }
+      await onDone();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Gagal menyimpan data mitra.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const isModified = businessName !== partner.businessName || address !== partner.address || tierId !== partner.tierId;
+
+  return <div className="modal-backdrop"><div className="modal"><div className="modal-head"><div><h3>Edit Data Mitra</h3><p>{partner.partnerCode} • {partner.contactPerson}</p></div><button className="notification-x" type="button" onClick={onClose} disabled={saving}><X size={18} /></button></div><div className="grid cols-1"><div className="field"><label>Nama Bisnis *</label><input className="input" value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="Nama bisnis mitra" /></div><div className="field"><label>Alamat *</label><textarea rows={3} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Alamat lengkap mitra" /></div><div className="field"><label>Tier *</label><select value={tierId} onChange={(e) => setTierId(e.target.value)}>{state.tiers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></div></div>{message && <div className="notice warning">{message}</div>}<div className="actions" style={{ justifyContent: 'flex-end', marginTop: 16 }}><button type="button" className="btn" disabled={saving} onClick={onClose}>Batal</button><button type="button" className="btn primary" disabled={saving || !isModified} onClick={save}>{saving ? 'Menyimpan...' : 'Simpan Perubahan'}</button></div></div></div>;
+}
+
 function Pricing({ state }: { state: AppState }) {
   const activeProducts = state.products.filter((product) => product.isActive);
   return <div className="card mobile-card-table"><h3>Harga Produk per Tier</h3><p className="footer-note">Harga promo Juli 2026 otomatis tampil untuk akun admin dan ikut dipakai saat admin membuat order mitra. Setelah Juli berakhir, harga kembali normal otomatis.</p><div className="table-wrap responsive-table"><table><thead><tr><th>Produk</th>{state.tiers.map((t) => <th key={t.id}>{t.name}</th>)}</tr></thead><tbody>{activeProducts.map((p) => {
