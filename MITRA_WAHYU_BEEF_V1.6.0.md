@@ -33,3 +33,17 @@ Aktif 2026-08-01 00:00 → 2026-08-31 23:59 (+07:00), auto-expire.
 ## Catatan rollback
 - Source-level: tag `aplikasi-mitra-wahyu-beef-v1.6.0`
 - Cloudflare Pages: pilih deployment snapshot sebelumnya (`3d810f09` = v1.5.0)
+
+## Sinkronisasi source dengan production (19 Des 2026)
+
+Deploy production `2c3bdbc9` (13 Des 2026, "Deploy Beef Jerky and security hardening v1.6.0") dibuat dari commit `b5075d2` + perubahan lokal yang belum di-commit (`commit_dirty: true`). Perubahan frontend itu sekarang disimpan ke repo:
+
+- `src/seed.ts` — produk baru **Beef Jerky** (`prd-prs-038`, `WB-PRS-038`, 50 GR; Distributor 55.000 / Agen 62.500 / Reseller 67.500 / Retail 72.000), deskripsi kosong, foto `/assets/products/custom/beef-jerky-50gr.png`
+- `public/assets/products/custom/beef-jerky-50gr.png` — diunduh dari production
+- `src/promotions.ts` — promo **November 2026** (8 produk) dan **Desember 2026** (9 produk, termasuk Beef Jerky 12%)
+- `src/main.tsx` — label "Berlaku Desember 2026" dan catatan harga promo Desember
+- `src/promotions.test.ts` — test November/Desember, ekspektasi Oktober→November disesuaikan
+
+Verifikasi: `npm run build` menghasilkan `index-BJp3Xc_U.js`, `index-DxJiAqUf.css` dan `index.html` yang identik byte-per-byte dengan production, dan ke-70 file statis sama dengan manifest deployment.
+
+**Belum tersinkron — backend Pages Functions.** API production tidak lagi mengirim header `Access-Control-Allow-Origin: *`, padahal `functions/api/v1/[[path]].ts` di repo masih mengirimnya. Artinya ada "security hardening" di backend yang source-nya hanya ada di workspace yang men-deploy (`/home/node/.openclaw/workspace/mitra-wahyu-beef-app`). Cloudflare tidak menyediakan unduhan source Functions, jadi file itu harus di-commit dari workspace tersebut. **Jangan deploy dari repo ini sebelum itu**, karena hardening backend akan hilang.

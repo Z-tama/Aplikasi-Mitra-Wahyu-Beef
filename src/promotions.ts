@@ -67,11 +67,42 @@ export const october2026ProductPromotions: ProductPromotion[] = [
   { productId: 'prd-tls-002', percent: 10, label: 'Promo Oktober 10%', startsAt: october2026PromotionStartsAt, endsAt: october2026PromotionEndsAt }, // Buntut Reg. / Oxtail
 ];
 
+export const november2026PromotionStartsAt = '2026-11-01T00:00:00+07:00';
+export const november2026PromotionEndsAt = '2026-11-30T23:59:59+07:00';
+
+export const november2026ProductPromotions: ProductPromotion[] = [
+  { productId: 'prd-prs-015', percent: 10, label: 'Promo November 10%', startsAt: november2026PromotionStartsAt, endsAt: november2026PromotionEndsAt }, // Usus Sapi Ungkep
+  { productId: 'prd-dgs-017', percent: 5, label: 'Promo November 5%', startsAt: november2026PromotionStartsAt, endsAt: november2026PromotionEndsAt }, // Daging Giling (Fat 15%)
+  { productId: 'prd-prs-009', percent: 20, label: 'Promo November 20%', startsAt: november2026PromotionStartsAt, endsAt: november2026PromotionEndsAt }, // Hati Sapi Ungkep
+  { productId: 'prd-prs-003', percent: 20, label: 'Promo November 20%', startsAt: november2026PromotionStartsAt, endsAt: november2026PromotionEndsAt }, // Babat Sapi Ungkep
+  { productId: 'prd-jrh-001', percent: 11, label: 'Promo November 11%', startsAt: november2026PromotionStartsAt, endsAt: november2026PromotionEndsAt }, // Hati Sapi
+  { productId: 'prd-tls-006', percent: 11, label: 'Promo November 11%', startsAt: november2026PromotionStartsAt, endsAt: november2026PromotionEndsAt }, // Tulang Sapi / Beef Bone
+  { productId: 'prd-tls-001', percent: 11, label: 'Promo November 11%', startsAt: november2026PromotionStartsAt, endsAt: november2026PromotionEndsAt }, // Buntut Super / Center Cut
+  { productId: 'prd-tls-002', percent: 11, label: 'Promo November 11%', startsAt: november2026PromotionStartsAt, endsAt: november2026PromotionEndsAt }, // Buntut Reg. / Oxtail
+];
+
+export const december2026PromotionStartsAt = '2026-12-01T00:00:00+07:00';
+export const december2026PromotionEndsAt = '2026-12-31T23:59:59+07:00';
+
+export const december2026ProductPromotions: ProductPromotion[] = [
+  { productId: 'prd-prs-015', percent: 26, label: 'Promo Desember 26%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Usus Sapi Ungkep
+  { productId: 'prd-prs-034', percent: 5, label: 'Promo Desember 5%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Marinated Beef Slice Series
+  { productId: 'prd-prs-009', percent: 26, label: 'Promo Desember 26%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Hati Sapi Ungkep
+  { productId: 'prd-prs-003', percent: 26, label: 'Promo Desember 26%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Babat Sapi Ungkep
+  { productId: 'prd-jrh-001', percent: 12, label: 'Promo Desember 12%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Hati Sapi
+  { productId: 'prd-prs-035', percent: 5, label: 'Promo Desember 5%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Beef Patty
+  { productId: 'prd-tls-001', percent: 12, label: 'Promo Desember 12%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Buntut Super / Center Cut
+  { productId: 'prd-tls-002', percent: 12, label: 'Promo Desember 12%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Buntut Reg. / Oxtail
+  { productId: 'prd-prs-038', percent: 12, label: 'Promo Desember 12%', startsAt: december2026PromotionStartsAt, endsAt: december2026PromotionEndsAt }, // Beef Jerky
+];
+
 export const productPromotions: ProductPromotion[] = [
   ...july2026ProductPromotions,
   ...august2026ProductPromotions,
   ...september2026ProductPromotions,
   ...october2026ProductPromotions,
+  ...november2026ProductPromotions,
+  ...december2026ProductPromotions,
 ];
 
 export function getActiveProductPromotion(productId: string, now: Date = new Date()) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyProductPromotion, getActiveProductPromotion, july2026ProductPromotions, august2026ProductPromotions, september2026ProductPromotions, october2026ProductPromotions } from './promotions.ts';
+import { applyProductPromotion, getActiveProductPromotion, july2026ProductPromotions, august2026ProductPromotions, september2026ProductPromotions, october2026ProductPromotions, november2026ProductPromotions, december2026ProductPromotions } from './promotions.ts';
 
 const julyPromoProducts = [
   ['prd-prs-003', 10],
@@ -89,6 +89,61 @@ test('promo Oktober 2026 otomatis berakhir setelah Oktober', () => {
   assert.equal(during.price, 80000);
 
   const after = applyProductPromotion(100000, 'prd-prs-009', new Date('2026-11-01T00:00:00+07:00'));
+  assert.equal(after.discountAmount, 20000);
+  assert.equal(after.promo?.label, 'Promo November 20%');
+
+  const octoberOnly = applyProductPromotion(100000, 'prd-jrh-013', new Date('2026-11-01T00:00:00+07:00'));
+  assert.equal(octoberOnly.discountAmount, 0);
+  assert.equal(octoberOnly.promo, undefined);
+});
+
+const novemberPromoProducts = [
+  ['prd-prs-015', 10],
+  ['prd-dgs-017', 5],
+  ['prd-prs-009', 20],
+  ['prd-prs-003', 20],
+  ['prd-jrh-001', 11],
+  ['prd-tls-006', 11],
+  ['prd-tls-001', 11],
+  ['prd-tls-002', 11],
+] as const;
+
+const decemberPromoProducts = [
+  ['prd-prs-015', 26],
+  ['prd-prs-034', 5],
+  ['prd-prs-009', 26],
+  ['prd-prs-003', 26],
+  ['prd-jrh-001', 12],
+  ['prd-prs-035', 5],
+  ['prd-tls-001', 12],
+  ['prd-tls-002', 12],
+  ['prd-prs-038', 12],
+] as const;
+
+test('promo November 2026 aktif sesuai daftar produk dan persen', () => {
+  assert.equal(november2026ProductPromotions.length, novemberPromoProducts.length);
+  for (const [productId, percent] of novemberPromoProducts) {
+    const promo = getActiveProductPromotion(productId, new Date('2026-11-15T12:00:00+07:00'));
+    assert.equal(promo?.percent, percent);
+    assert.equal(promo?.label, `Promo November ${percent}%`);
+  }
+});
+
+test('promo Desember 2026 aktif sesuai daftar produk dan persen', () => {
+  assert.equal(december2026ProductPromotions.length, decemberPromoProducts.length);
+  for (const [productId, percent] of decemberPromoProducts) {
+    const promo = getActiveProductPromotion(productId, new Date('2026-12-15T12:00:00+07:00'));
+    assert.equal(promo?.percent, percent);
+    assert.equal(promo?.label, `Promo Desember ${percent}%`);
+  }
+});
+
+test('promo Desember 2026 otomatis berakhir setelah Desember', () => {
+  const during = applyProductPromotion(72000, 'prd-prs-038', new Date('2026-12-31T23:59:59+07:00'));
+  assert.equal(during.discountAmount, 8640);
+  assert.equal(during.price, 63360);
+
+  const after = applyProductPromotion(72000, 'prd-prs-038', new Date('2027-01-01T00:00:00+07:00'));
   assert.equal(after.discountAmount, 0);
   assert.equal(after.promo, undefined);
 });
