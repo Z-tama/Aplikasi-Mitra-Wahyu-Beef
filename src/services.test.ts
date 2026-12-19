@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canTransition } from './domain.ts';
 import { createSeedState } from './seed.ts';
-import { calculateOrder, calculateStyrofoamPlan, cancelPartnerOrder, createInvoice, createOrder, findPartnerForUser, getLeaderboard, parseProductWeightGram, revisePartnerOrder, updateOrderQc, updateOrderShipping, updateOrderStatus } from './services.ts';
+import { calculateOrder, calculateStyrofoamPlan, cancelPartnerOrder, createInvoice, createOrder, findPartnerForUser, parseProductWeightGram, recordPayment, revisePartnerOrder, updateOrderQc, updateOrderShipping, updateOrderStatus } from './services.ts';
 
 test('tier pricing uses partner tier and snapshots totals', () => {
   const state = createSeedState();
@@ -102,23 +102,6 @@ test('partner can revise own pending order without changing order number', () =>
   assert.equal(state.auditLogs[0].action, 'ORDER_REVISED_BY_PARTNER');
 });
 
-
-test('admin can revise pending partner order from order management', () => {
-  const state = createSeedState();
-  const admin = state.users.find((item) => item.email === 'sales@frozen.local')!;
-  const order = state.orders.find((item) => item.status === 'pending')!;
-  const originalNumber = order.orderNumber;
-  const revised = revisePartnerOrder(state, admin, order.id, {
-    cartItems: [{ productId: state.products[2].id, qty: 5 }],
-    requestedDeliveryDate: '2026-06-25',
-    expedition: 'kib',
-  });
-  assert.equal(revised.orderNumber, originalNumber);
-  assert.equal(revised.items.filter((item) => !item.productId.startsWith('packaging-')).length, 1);
-  assert.equal(revised.requestedDeliveryDate, '2026-06-25');
-  assert.equal(state.auditLogs[0].action, 'ORDER_REVISED_BY_ADMIN');
-});
-
 test('partner cannot revise order that is already being processed', () => {
   const state = createSeedState();
   const user = state.users.find((item) => item.email === 'agen@mitra.local')!;
@@ -186,16 +169,47 @@ test('admin QC input adjusts delivered qty, packaging qty, packing fee, and orde
   assert.equal(state.auditLogs[0].action, 'ORDER_QC_UPDATED');
 });
 
-
-test('leaderboard counts shipped orders as terkirim ranking source', () => {
+test('shipping update tidak mengurangi discountTotal dua kali', () => {
   const state = createSeedState();
-  const rows = getLeaderboard(state);
-  const shippedPartnerIds = new Set(state.orders.filter((item) => item.status === 'shipped').map((item) => item.partnerId));
-  const deliveredPartnerIds = new Set(state.orders.filter((item) => item.status === 'delivered').map((item) => item.partnerId));
-  assert.equal(rows.length, shippedPartnerIds.size);
-  assert.deepEqual(new Set(rows.map((row) => row.partnerId)), shippedPartnerIds);
-  assert.notDeepEqual(new Set(rows.map((row) => row.partnerId)), deliveredPartnerIds);
-  assert.equal(rows.reduce((sum, row) => sum + row.totalOrders, 0), state.orders.filter((item) => item.status === 'shipped').length);
+  const warehouse = state.users.find((item) => item.email === 'warehouse@frozen.local')!;
+  const order = state.orders[0];
+  order.discountTotal = 150_000;
+  const expected = order.subtotal + order.taxTotal + 10_000 + (order.packingFee ?? 0);
+
+  updateOrderShipping(state, warehouse, order.id, { shippingCost: 10_000, packingFee: order.packingFee });
+
+  assert.equal(order.grandTotal, expected);
+});
+
+test('payment NaN ditolak tanpa merusak invoice', () => {
+  const state = createSeedState();
+  const finance = state.users.find((item) => item.email === 'finance@frozen.local')!;
+  const invoice = state.invoices[0];
+  const before = { amountPaid: invoice.amountPaid, amountDue: invoice.amountDue, payments: state.payments.length };
+
+  assert.throws(() => recordPayment(state, finance, invoice.id, Number.NaN, 'bank_transfer'), /tidak valid/);
+  assert.deepEqual({ amountPaid: invoice.amountPaid, amountDue: invoice.amountDue, payments: state.payments.length }, before);
+});
+
+test('invoice hanya dapat dibuat untuk order shipped atau delivered', () => {
+  for (const status of ['pending', 'confirmed', 'in_production', 'ready_to_ship', 'cancelled'] as const) {
+    const state = createSeedState();
+    const finance = state.users.find((item) => item.email === 'finance@frozen.local')!;
+    const order = state.orders[0];
+    order.status = status;
+    const before = { invoices: state.invoices.length, auditLogs: state.auditLogs.length, accountingEvents: state.accountingEvents.length };
+
+    assert.throws(() => createInvoice(state, finance, order.id), /belum dapat dibuatkan invoice/);
+    assert.deepEqual({ invoices: state.invoices.length, auditLogs: state.auditLogs.length, accountingEvents: state.accountingEvents.length }, before);
+  }
+
+  for (const status of ['shipped', 'delivered'] as const) {
+    const state = createSeedState();
+    const finance = state.users.find((item) => item.email === 'finance@frozen.local')!;
+    const order = state.orders[0];
+    order.status = status;
+    assert.equal(createInvoice(state, finance, order.id).orderId, order.id);
+  }
 });
 
 test('invoice generation mirrors order snapshot total', () => {

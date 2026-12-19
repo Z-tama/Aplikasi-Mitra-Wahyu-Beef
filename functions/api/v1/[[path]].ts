@@ -1,6 +1,7 @@
-import { createSeedState, syncProductCatalogImages, syncProductCatalogPrices, type AppState } from '../../../src/seed';
+import { createSeedState, syncProductCatalogImages, syncProductCatalogPrices, type AppState, type PartnerRegistrationSubmission } from '../../../src/seed';
 import { cancelPartnerOrder, createInvoice, createOrder, findPartnerForUser, getLeaderboard, recordPayment, revisePartnerOrder, updateOrderQc, updateOrderShipping, updateOrderStatus } from '../../../src/services';
 import { expeditionLabels, formatIdr, statusLabels, type ExpeditionType, type Order, type OrderStatus, type Payment, type Role, type User } from '../../../src/domain';
+import { hashChangedPassword, validateChangedPassword, verifyStoredPassword } from '../../../src/passwords';
 
 interface Env {
   AUTH_SECRET?: string;
@@ -33,11 +34,13 @@ interface R2ObjectBody {
 
 interface D1Database {
   prepare(sql: string): D1PreparedStatement;
+  batch(statements: D1PreparedStatement[]): Promise<unknown[]>;
 }
 
 interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
   first<T = unknown>(): Promise<T | null>;
+  all<T = unknown>(): Promise<{ results?: T[] }>;
   run(): Promise<unknown>;
 }
 
@@ -55,7 +58,7 @@ export const onRequest = async ({ request, env }: PagesHandlerContext) => {
 
     if (method === 'POST' && path === '/auth/login') {
       const body = await readJson<{ identifier: string; password: string }>(request);
-      return respond(login(await loadState(env), body.identifier, body.password, env), 200);
+      return respond(await login(await loadState(env), body.identifier, body.password, env, request.headers.get('CF-Connecting-IP')), 200);
     }
 
     if (method === 'POST' && path === '/partner-registrations') {
@@ -74,31 +77,59 @@ export const onRequest = async ({ request, env }: PagesHandlerContext) => {
         });
         return registration;
       }, env);
+      await notifyPartnerRegistrationSubmitted(env, result);
       return respond(result, 201);
     }
 
     const currentState = await loadState(env);
-    const actor = authenticate(currentState, request.headers.get('authorization') ?? undefined, env.AUTH_SECRET);
+    const actor = await authenticate(currentState, request.headers.get('authorization') ?? undefined, env.AUTH_SECRET);
 
-    if (method === 'GET' && path === '/auth/me') return respond({ user: actor }, 200);
+    if (method === 'GET' && path === '/auth/me') return respond({ user: publicUser(actor) }, 200);
     if (method === 'GET' && path === '/snapshot') return respond(filteredStateForUser(currentState, actor.id), 200);
+
+    const registrationStatusMatch = path.match(/^\/partner-registrations\/([^/]+)\/status$/);
+    if (method === 'PATCH' && registrationStatusMatch) {
+      const body = await readJson<{ status?: PartnerRegistrationSubmission['status']; note?: string }>(request);
+      const result = await mutateState((draft) => {
+        requireRole(actor, ['super_admin', 'sales_admin']);
+        const registration = draft.partnerRegistrations?.find((item) => item.id === registrationStatusMatch[1]);
+        if (!registration) throw httpError(404, 'Request mitra tidak ditemukan');
+        if (!['contacted', 'approved', 'rejected'].includes(String(body.status))) throw httpError(400, 'Status request tidak valid');
+        const oldValue = { ...registration };
+        registration.status = body.status as PartnerRegistrationSubmission['status'];
+        let createdPartnerId = '';
+        let createdUserId = '';
+        if (body.status === 'approved') {
+          const created = approvePartnerRegistration(draft, registration);
+          createdPartnerId = created.partnerId;
+          createdUserId = created.userId;
+        }
+        draft.auditLogs.unshift({ id: `audit-registration-status-${Date.now()}`, actorUserId: actor.id, action: body.status === 'approved' ? 'PARTNER_REGISTRATION_APPROVED_AND_ACCOUNT_CREATED' : 'PARTNER_REGISTRATION_STATUS_UPDATED', entityType: 'partnerRegistration', entityId: registration.id, oldValue, newValue: { ...registration, note: clean(body.note), createdPartnerId, createdUserId }, timestamp: new Date().toISOString() });
+        return { registration, state: filteredStateForUser(draft, actor.id) };
+      }, env);
+      return respond(result, 200);
+    }
 
     if (method === 'PATCH' && path === '/profile/password') {
       const body = await readJson<{ currentPassword?: string; newPassword?: string; confirmPassword?: string }>(request);
-      const result = await mutateState((draft) => {
+      const result = await mutateState(async (draft) => {
         const userRecord = draft.users.find((item) => item.id === actor.id);
         if (!userRecord) throw httpError(404, 'User tidak ditemukan');
         if (actor.role !== 'partner') throw httpError(403, 'Hanya akun mitra yang bisa mengganti password di profil');
         const currentPassword = String(body.currentPassword ?? '');
         const newPassword = String(body.newPassword ?? '');
         const confirmPassword = String(body.confirmPassword ?? '');
-        if (!verifyPassword(userRecord, currentPassword)) throw httpError(400, 'Password saat ini tidak sesuai');
-        if (newPassword.length < 8) throw httpError(400, 'Password baru minimal 8 karakter');
+        if (!await verifyPassword(userRecord, currentPassword)) throw httpError(400, 'Password saat ini tidak sesuai');
         if (newPassword !== confirmPassword) throw httpError(400, 'Konfirmasi password tidak sama');
-        if (verifyPassword(userRecord, newPassword)) throw httpError(400, 'Password baru tidak boleh sama dengan password saat ini');
-        userRecord.passwordHash = hashPassword(newPassword);
+        if (await verifyPassword(userRecord, newPassword)) throw httpError(400, 'Password baru tidak boleh sama dengan password saat ini');
+        try {
+          validateChangedPassword(newPassword, [userRecord.id, userRecord.name, userRecord.email, userRecord.phone]);
+        } catch (error) {
+          throw httpError(400, error instanceof Error ? error.message : 'Password baru tidak valid');
+        }
+        userRecord.passwordHash = await hashChangedPassword(newPassword);
         draft.auditLogs.unshift({ id: `audit-password-${Date.now()}`, actorUserId: actor.id, action: 'PARTNER_PASSWORD_UPDATED', entityType: 'user', entityId: actor.id, newValue: { changedByPartner: true }, timestamp: new Date().toISOString() });
-        return { user: userRecord };
+        return { user: publicUser(userRecord) };
       }, env);
       return respond(result, 200);
     }
@@ -107,16 +138,15 @@ export const onRequest = async ({ request, env }: PagesHandlerContext) => {
       if (!env.UPLOADS) throw httpError(503, 'Storage foto belum aktif');
       const actorPartner = findPartnerForUser(currentState, actor);
       if (actor.role !== 'partner' || !actorPartner) throw httpError(403, 'Hanya akun mitra yang bisa upload foto profil');
-      const contentType = request.headers.get('content-type') ?? '';
-      if (!contentType.startsWith('image/')) throw httpError(400, 'File harus berupa gambar JPG/PNG/WebP');
-      const contentLength = Number(request.headers.get('content-length') ?? '0');
-      if (contentLength > 1024 * 1024) throw httpError(400, 'Ukuran foto maksimal 1 MB');
-      const body = await request.arrayBuffer();
-      if (!body.byteLength) throw httpError(400, 'File foto kosong');
-      if (body.byteLength > 1024 * 1024) throw httpError(400, 'Ukuran foto maksimal 1 MB');
-      const extension = imageExtension(contentType);
-      const key = `profile-photos/${actor.id}/${Date.now()}.${extension}`;
-      await env.UPLOADS.put(key, body, { httpMetadata: { contentType }, customMetadata: { userId: actor.id, partnerId: actorPartner.id } });
+      const suppliedContentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() ?? '';
+      const bytes = await readBoundedBody(request, 1024 * 1024, 'Ukuran foto maksimal 1 MiB');
+      if (!bytes.byteLength) throw httpError(400, 'File foto kosong');
+      const image = detectProfileImage(bytes);
+      if (!image || suppliedContentType !== image.contentType) throw httpError(400, 'File harus berupa gambar JPG/PNG/WebP yang valid dan sesuai Content-Type');
+      const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const key = `profile-photos/${actor.id}/${Date.now()}.${image.extension}`;
+      await env.UPLOADS.put(key, body, { httpMetadata: { contentType: image.contentType }, customMetadata: { userId: actor.id, partnerId: actorPartner.id } });
+      const contentType = image.contentType;
       const avatarUrl = `/api/v1/uploads/${key}`;
       const result = await mutateState((draft) => {
         const userRecord = draft.users.find((item) => item.id === actor.id);
@@ -164,8 +194,34 @@ export const onRequest = async ({ request, env }: PagesHandlerContext) => {
       }, env);
       return respond(result, 200);
     }
+    // PATCH /partners/:id - Edit mitra data (admin only)
+    const partnerEditMatch = path.match(/^\/partners\/([^\/]+)$/);
+    if (method === 'PATCH' && partnerEditMatch) {
+      requireRole(actor, ['super_admin', 'sales_admin']);
+      const partnerId = partnerEditMatch[1];
+      const body = await readJson<{ businessName?: string; address?: string; tierId?: string }>(request);
+      const result = await mutateState((draft) => {
+        const partner = draft.partners.find((item: typeof draft.partners[0]) => item.id === partnerId);
+        if (!partner) throw httpError(404, 'Mitra tidak ditemukan');
+        const businessName = String(body.businessName ?? '').trim();
+        const address = String(body.address ?? '').trim();
+        const tierId = String(body.tierId ?? '').trim();
+        if (!businessName) throw httpError(400, 'Nama bisnis wajib diisi');
+        if (!address) throw httpError(400, 'Alamat wajib diisi');
+        if (!tierId) throw httpError(400, 'Tier wajib dipilih');
+        const tierExists = draft.tiers.find((t: typeof draft.tiers[0]) => t.id === tierId);
+        if (!tierExists) throw httpError(400, 'Tier tidak valid');
+        partner.businessName = businessName;
+        partner.address = address;
+        partner.tierId = tierId;
+        draft.auditLogs.unshift({ id: `audit-partner-edit-${Date.now()}`, actorUserId: actor.id, action: 'PARTNER_DATA_UPDATED', entityType: 'partner', entityId: partnerId, newValue: { businessName, address, tierId }, timestamp: new Date().toISOString() });
+      }, env);
+      return respond({ success: true }, 200);
+    }
+
 
     if (method === 'POST' && path === '/orders') {
+      requireRole(actor, ['super_admin', 'sales_admin', 'partner']);
       const body = await readJson<{ partnerId?: string; shippingAddress: string; requestedDeliveryDate?: string; expedition?: ExpeditionType; notes?: string; items: { productId: string; qty: number; packageWeightGram?: 250 | 500 | 1000; packageLabel?: string; notes?: string }[] }>(request);
       const result = await mutateState((draft) => {
         const actorPartner = findPartnerForUser(draft, actor);
@@ -217,6 +273,7 @@ export const onRequest = async ({ request, env }: PagesHandlerContext) => {
 
     const reviseMatch = path.match(/^\/orders\/([^/]+)\/revise$/);
     if (method === 'PATCH' && reviseMatch) {
+      requireRole(actor, ['super_admin', 'sales_admin', 'partner']);
       const body = await readJson<{ requestedDeliveryDate?: string; expedition?: ExpeditionType; notes?: string; items: { productId: string; qty: number; packageWeightGram?: 250 | 500 | 1000; packageLabel?: string; notes?: string }[] }>(request);
       const result = await mutateState((draft) => revisePartnerOrder(draft, actor, reviseMatch[1], { cartItems: body.items, requestedDeliveryDate: body.requestedDeliveryDate, expedition: body.expedition, notes: body.notes }), env);
       await notifyOrderRevised(env, currentState, result, actor);
@@ -244,41 +301,199 @@ export const onRequest = async ({ request, env }: PagesHandlerContext) => {
 
     throw httpError(404, 'Endpoint tidak ditemukan');
   } catch (error) {
-    const status = (error as { status?: number }).status ?? 500;
-    return respond({ error: error instanceof Error ? error.message : 'Internal server error' }, status);
+    if (isHttpError(error)) return respond({ error: error.message }, error.status, error.headers);
+    return respond({ error: 'Internal server error', requestId: crypto.randomUUID() }, 500);
   }
 };
 
-async function loadState(env?: Env) {
-  if (state) return ensureMitraState(state);
-  if (env?.DB) {
-    const row = await env.DB.prepare("SELECT value FROM app_state WHERE key = ?").bind('state').first<{ value: string }>();
-    if (row?.value) {
-      state = ensureMitraState(JSON.parse(row.value) as AppState);
-      await saveState(env, state);
-      return state;
+const STATE_CHUNK_CHARS = 400_000;
+const CHUNKED_STATE_MARKER = '__chunkedState';
+
+type StatePointer = { [CHUNKED_STATE_MARKER]: string; chunks: number };
+
+type LoadedState = { value: AppState; pointerValue: string };
+
+function chunkRange(prefix: string) {
+  return [`${prefix}:`, `${prefix};`] as const;
+}
+
+function parseStatePointer(value: string) {
+  return JSON.parse(value) as AppState | StatePointer;
+}
+
+function isStatePointer(value: AppState | StatePointer): value is StatePointer {
+  return CHUNKED_STATE_MARKER in value;
+}
+
+async function loadPersistedState(db: D1Database): Promise<LoadedState | null> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const row = await db.prepare("SELECT value FROM app_state WHERE key = ?").bind('state').first<{ value: string }>();
+    if (!row?.value) return null;
+    const stored = parseStatePointer(row.value);
+    if (!isStatePointer(stored)) return { value: ensureMitraState(stored), pointerValue: row.value };
+
+    const [lowerBound, upperBound] = chunkRange(stored[CHUNKED_STATE_MARKER]);
+    const chunks = await db.prepare("SELECT value FROM app_state WHERE key >= ? AND key < ? ORDER BY key")
+      .bind(lowerBound, upperBound)
+      .all<{ value: string }>();
+    if ((chunks.results?.length ?? 0) === stored.chunks) {
+      const value = JSON.parse((chunks.results ?? []).map((item) => item.value).join('')) as AppState;
+      return { value: ensureMitraState(value), pointerValue: row.value };
     }
+
+    const latest = await db.prepare("SELECT value FROM app_state WHERE key = ?").bind('state').first<{ value: string }>();
+    if (latest?.value === row.value) throw new Error('Data state D1 tidak lengkap');
   }
+  throw new Error('Data state D1 berubah saat dibaca');
+}
+
+async function loadState(env?: Env) {
+  if (env?.DB) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const loaded = await loadPersistedState(env.DB);
+      if (loaded) {
+        state = loaded.value;
+        return loaded.value;
+      }
+      const seededState = ensureMitraState(createSeedState());
+      await env.DB.prepare("INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO NOTHING")
+        .bind('state', JSON.stringify(seededState))
+        .run();
+      const reloaded = await loadPersistedState(env.DB);
+      if (reloaded) {
+        state = reloaded.value;
+        return reloaded.value;
+      }
+    }
+    throw new Error('Gagal menginisialisasi state D1');
+  }
+  if (state) return ensureMitraState(state);
   state = ensureMitraState(createSeedState());
-  if (env?.DB) await saveState(env, state);
   return state;
 }
 
-async function saveState(env: Env | undefined, nextState: AppState) {
+async function deleteChunks(db: D1Database, prefix: string) {
+  const [lowerBound, upperBound] = chunkRange(prefix);
+  await db.prepare('DELETE FROM app_state WHERE key >= ? AND key < ?').bind(lowerBound, upperBound).run();
+}
+
+async function publishState(db: D1Database, nextState: AppState, expectedPointerValue: string) {
+  const serialized = JSON.stringify(nextState);
+  const prefix = `state:chunk:${Date.now()}-${crypto.randomUUID()}`;
+  const chunks = Array.from({ length: Math.ceil(serialized.length / STATE_CHUNK_CHARS) }, (_, index) => serialized.slice(index * STATE_CHUNK_CHARS, (index + 1) * STATE_CHUNK_CHARS));
+  await db.batch(chunks.map((chunk, index) => db.prepare("INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)")
+    .bind(`${prefix}:${String(index).padStart(4, '0')}`, chunk)));
+
+  const pointerValue = JSON.stringify({ [CHUNKED_STATE_MARKER]: prefix, chunks: chunks.length });
+  const published = await db.prepare("UPDATE app_state SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND value = ? RETURNING value")
+    .bind(pointerValue, 'state', expectedPointerValue)
+    .first<{ value: string }>();
+  if (!published) {
+    await deleteChunks(db, prefix);
+    return false;
+  }
+
+  const oldStored = parseStatePointer(expectedPointerValue);
+  if (isStatePointer(oldStored)) await deleteChunks(db, oldStored[CHUNKED_STATE_MARKER]);
   state = nextState;
-  if (!env?.DB) return;
-  await env.DB.prepare("INSERT OR REPLACE INTO app_state (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)")
-    .bind('state', JSON.stringify(nextState))
-    .run();
+  return true;
 }
 
 async function mutateState<T>(fn: (draft: AppState) => T | Promise<T>, env?: Env) {
-  const current = await loadState(env);
-  const result = await fn(current);
-  await saveState(env, current);
-  return result;
+  if (!env?.DB) {
+    const current = await loadState(env);
+    const result = await fn(current);
+    state = current;
+    return result;
+  }
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const loaded = await loadPersistedState(env.DB);
+    if (!loaded) throw new Error('State D1 tidak tersedia');
+    const draft = structuredClone(loaded.value);
+    const result = await fn(draft);
+    if (await publishState(env.DB, draft, loaded.pointerValue)) return result;
+  }
+  throw httpError(409, 'State berubah bersamaan; silakan ulangi');
 }
 
+
+async function notifyPartnerRegistrationSubmitted(env: Env, registration: PartnerRegistrationSubmission) {
+  if (env.WAHA_BASE_URL && env.WAHA_SESSION && env.WAHA_API_KEY) {
+    const target = env.WAHA_ADMIN_CHAT_ID || (env.WAHA_ADMIN_PHONE ? `${normalizePhone(env.WAHA_ADMIN_PHONE)}@c.us` : '');
+    if (target) {
+      const text = [
+        '🔔 *Calon Mitra Baru Mendaftar*',
+        '',
+        `Usaha: *${registration.businessName}*`,
+        `PIC: ${registration.ownerName}`,
+        `WA: ${registration.phone}`,
+        registration.email ? `Email: ${registration.email}` : '',
+        `Lokasi: ${registration.city}, ${registration.province}`,
+        `Minat tier: ${registration.interestedTier}`,
+        registration.currentSales ? `Estimasi: ${registration.currentSales}` : '',
+        registration.notes ? `Catatan: ${registration.notes}` : '',
+        '',
+        'Buka menu Notifikasi / Mitra Management:',
+        'https://mitra.wahyubeef.id/mitra',
+      ].filter(Boolean).join('\n');
+      try {
+        const response = await sendWahaText(env, target, text);
+        await recordRegistrationNotificationAudit(env, registration.id, 'WAHA_PARTNER_REGISTRATION_SENT', { target, status: response.status, ok: response.ok });
+      } catch (error) {
+        await recordRegistrationNotificationAudit(env, registration.id, 'WAHA_PARTNER_REGISTRATION_FAILED', { target, error: error instanceof Error ? error.message : 'WAHA registration notification failed' });
+      }
+    }
+  }
+  await notifyPartnerRegistrationEmail(env, registration);
+}
+
+async function notifyPartnerRegistrationEmail(env: Env, registration: PartnerRegistrationSubmission) {
+  if (!env.RESEND_API_KEY && (!env.EMAIL_RELAY_URL || !env.EMAIL_RELAY_API_KEY)) return;
+  const payload = {
+    to: env.MAIL_TO,
+    title: 'Calon Mitra Baru Mendaftar',
+    description: 'Ada calon mitra baru yang mengisi form pendaftaran. Silakan review dari menu Mitra Management.',
+    subjectPrefix: '[Wahyu Beef] Calon Mitra Baru',
+    registration,
+  };
+  try {
+    const response = env.RESEND_API_KEY ? await sendResendRegistrationEmail(env, payload) : await sendEmailRelay(env, payload);
+    await recordRegistrationNotificationAudit(env, registration.id, 'EMAIL_PARTNER_REGISTRATION_SENT', { provider: env.RESEND_API_KEY ? 'resend' : 'relay', status: response.status, ok: response.ok });
+  } catch (error) {
+    await recordRegistrationNotificationAudit(env, registration.id, 'EMAIL_PARTNER_REGISTRATION_FAILED', { provider: env.RESEND_API_KEY ? 'resend' : 'relay', error: error instanceof Error ? error.message : 'Email registration notification failed' });
+  }
+}
+
+async function sendResendRegistrationEmail(env: Env, payload: { to?: string; title: string; description: string; subjectPrefix: string; registration: PartnerRegistrationSubmission }) {
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.RESEND_API_KEY}` },
+    body: JSON.stringify({
+      from: env.RESEND_FROM || 'Wahyu Beef Mitra <noreply@wahyubeef.id>',
+      to: [payload.to || env.MAIL_TO || 'wahyubeef.id@gmail.com'],
+      subject: `${payload.subjectPrefix} - ${payload.registration.businessName}`,
+      html: registrationEmailTemplate(payload),
+    }),
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    throw new Error(`RESEND ${response.status}: ${body.slice(0, 300)}`);
+  }
+  return response;
+}
+
+function registrationEmailTemplate(payload: { title: string; description: string; registration: PartnerRegistrationSubmission }) {
+  const r = payload.registration;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(payload.title)}</title></head><body style="margin:0;background:#fff7ed;font-family:Inter,Arial,sans-serif;color:#2f1d14;"><div style="max-width:720px;margin:0 auto;padding:28px 16px;"><div style="background:#8b1d16;border-radius:22px 22px 0 0;padding:26px;color:#fff;"><div style="font-size:13px;letter-spacing:.14em;text-transform:uppercase;opacity:.9;">Wahyu Beef Mitra</div><h1 style="margin:8px 0 0;font-size:26px;line-height:1.25;">${escapeHtml(payload.title)}</h1><p style="margin:8px 0 0;color:#ffe7c2;">${escapeHtml(payload.description)}</p></div><div style="background:#fff;border:1px solid #f0d7bd;border-top:0;border-radius:0 0 22px 22px;padding:24px;"><div style="display:inline-block;background:#fff1d6;color:#8b1d16;border-radius:999px;padding:7px 12px;font-weight:700;font-size:13px;">Status Request</div><h2 style="margin:16px 0 6px;font-size:22px;color:#56110d;">${escapeHtml(r.businessName)}</h2><p style="margin:0 0 18px;color:#7a5b49;">${escapeHtml(r.ownerName)} • ${escapeHtml(r.phone)}</p><table style="width:100%;border-collapse:collapse;margin:16px 0;background:#fffaf5;border-radius:14px;overflow:hidden;"><tr><td style="padding:12px;color:#7a5b49;">Email</td><td style="padding:12px;text-align:right;">${escapeHtml(r.email || '-')}</td></tr><tr><td style="padding:12px;color:#7a5b49;">Lokasi</td><td style="padding:12px;text-align:right;">${escapeHtml(`${r.city}, ${r.province}`)}</td></tr><tr><td style="padding:12px;color:#7a5b49;">Jenis Usaha</td><td style="padding:12px;text-align:right;">${escapeHtml(r.businessType || '-')}</td></tr><tr><td style="padding:12px;color:#7a5b49;">Minat Tier</td><td style="padding:12px;text-align:right;">${escapeHtml(r.interestedTier || '-')}</td></tr><tr><td style="padding:12px;color:#7a5b49;">Alamat</td><td style="padding:12px;text-align:right;">${escapeHtml(r.address || '-')}</td></tr></table><p style="margin:18px 0;color:#7a5b49;line-height:1.6;">${escapeHtml(r.notes || 'Tidak ada catatan tambahan.')}</p><div style="margin-top:24px;text-align:center;"><a href="https://mitra.wahyubeef.id/mitra" style="display:inline-block;background:#8b1d16;color:#fff;text-decoration:none;border-radius:12px;padding:13px 18px;font-weight:800;">Buka Mitra Management</a></div><p style="margin:24px 0 0;color:#7a5b49;font-size:13px;line-height:1.6;">Email otomatis dari Sistem Mitra Wahyu Beef.</p></div><div style="text-align:center;color:#9a725d;font-size:12px;margin-top:16px;line-height:1.6;">Wahyu Beef — Sukses Berjamaah<br>https://mitra.wahyubeef.id</div></div></body></html>`;
+}
+
+async function recordRegistrationNotificationAudit(env: Env | undefined, registrationId: string, action: string, newValue: unknown) {
+  await mutateState((draft) => {
+    draft.auditLogs.unshift({ id: `audit-registration-notification-${Date.now()}`, actorUserId: 'system', action, entityType: 'partnerRegistration', entityId: registrationId, newValue, timestamp: new Date().toISOString() });
+    return null;
+  }, env);
+}
 
 async function notifyOrderCreated(env: Env, currentState: AppState, order: Order, actor: User) {
   const partner = currentState.partners.find((item) => item.id === order.partnerId);
@@ -611,49 +826,160 @@ async function recordNotificationAudit(env: Env | undefined, actorUserId: string
   }, env);
 }
 
-async function readJson<T>(request: Request): Promise<T> {
-  const raw = await request.text();
-  return raw ? JSON.parse(raw) as T : {} as T;
+const MAX_JSON_BYTES = 64 * 1024;
+
+async function readBoundedBody(request: Request, maxBytes: number, tooLargeMessage: string) {
+  const declaredLength = request.headers.get('content-length');
+  if (declaredLength !== null && Number(declaredLength) > maxBytes) throw httpError(413, tooLargeMessage);
+  if (!request.body) return new Uint8Array();
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw httpError(413, tooLargeMessage);
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }
 
-function respond(data: unknown, status = 200) {
+async function readJson<T>(request: Request): Promise<T> {
+  const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  if (contentType !== 'application/json') throw httpError(415, 'Content-Type harus application/json');
+  const bytes = await readBoundedBody(request, MAX_JSON_BYTES, 'Ukuran JSON maksimal 64 KiB');
+  if (!bytes.byteLength) return {} as T;
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as T;
+  } catch {
+    throw httpError(400, 'JSON tidak valid');
+  }
+}
+
+function respond(data: unknown, status = 200, headers?: HeadersInit) {
   return new Response(data === null ? null : JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET,POST,PATCH,OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      ...headers,
     },
   });
 }
 
-function login(currentState: AppState, identifier: string, password: string, env?: Env) {
-  const normalizedIdentifier = normalizeIdentifier(identifier);
-  const user = currentState.users.find((item) => normalizeIdentifier(item.email) === normalizedIdentifier || normalizePhone(item.phone) === normalizedIdentifier);
-  if (!user || !verifyPassword(user, password, env)) throw httpError(401, 'Kredensial tidak valid');
-  if (user.status !== 'active') throw httpError(403, 'User tidak aktif');
-  return { token: signToken(user.id, env?.AUTH_SECRET), user };
+const LOGIN_RATE_WINDOW_SECONDS = 60;
+const LOGIN_IDENTIFIER_IP_LIMIT = 5;
+const LOGIN_IP_LIMIT = 30;
+const LOGIN_UNKNOWN_IP = 'unknown';
+
+async function sha256Hex(value: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function authenticate(currentState: AppState, authorization?: string, secret?: string): User {
+async function incrementLoginRate(db: D1Database, key: string) {
+  const sql = 'INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1 RETURNING value';
+  const statement = db.prepare(sql).bind(key, '1');
+  let row = await statement.first<{ value: string | number }>();
+  if (!row) {
+    await db.prepare(sql).bind(key, '1').run();
+    row = await db.prepare('SELECT value FROM app_state WHERE key = ?').bind(key).first<{ value: string | number }>();
+  }
+  if (!row) throw new Error('Counter rate login D1 gagal disimpan');
+  return Number(row.value);
+}
+
+async function loginRateKeys(identifier: string, clientIp: string | null) {
+  const window = Math.floor(Date.now() / (LOGIN_RATE_WINDOW_SECONDS * 1000));
+  const normalizedIp = String(clientIp ?? '').trim() || LOGIN_UNKNOWN_IP;
+  const [identifierHash, ipHash] = await Promise.all([sha256Hex(identifier), sha256Hex(normalizedIp)]);
+  return {
+    identifierIp: `rate:login:identifier-ip:${window}:${identifierHash}:${ipHash}`,
+    ip: `rate:login:ip:${window}:${ipHash}`,
+    retryAfter: LOGIN_RATE_WINDOW_SECONDS - (Math.floor(Date.now() / 1000) % LOGIN_RATE_WINDOW_SECONDS),
+  };
+}
+
+async function login(currentState: AppState, identifier: string, password: string, env?: Env, clientIp?: string | null) {
+  const normalizedIdentifier = normalizeIdentifier(identifier);
+  let rateKeys: Awaited<ReturnType<typeof loginRateKeys>> | undefined;
+  let identifierIpAttempts = 0;
+  let ipAttempts = 0;
+  if (env?.DB) {
+    rateKeys = await loginRateKeys(normalizedIdentifier, clientIp ?? null);
+    [identifierIpAttempts, ipAttempts] = await Promise.all([
+      incrementLoginRate(env.DB, rateKeys.identifierIp),
+      incrementLoginRate(env.DB, rateKeys.ip),
+    ]);
+  }
+
+  const user = currentState.users.find((item) => normalizeIdentifier(item.email) === normalizedIdentifier || normalizePhone(item.phone) === normalizedIdentifier);
+  const validPassword = Boolean(user) && await verifyPassword(user!, password, env);
+  if (rateKeys && (ipAttempts > LOGIN_IP_LIMIT || (!validPassword && identifierIpAttempts > LOGIN_IDENTIFIER_IP_LIMIT))) {
+    throw httpError(429, 'Terlalu banyak percobaan login', { 'Retry-After': String(rateKeys.retryAfter) });
+  }
+  if (!user || !validPassword) throw httpError(401, 'Kredensial tidak valid');
+  if (user.status !== 'active') throw httpError(403, 'User tidak aktif');
+  if (env?.DB && rateKeys) await env.DB.prepare('DELETE FROM app_state WHERE key = ?').bind(rateKeys.identifierIp).run();
+  return { token: await signToken(user.id, env?.AUTH_SECRET), user: publicUser(user) };
+}
+
+async function authenticate(currentState: AppState, authorization?: string, secret?: string): Promise<User> {
   const token = authorization?.startsWith('Bearer ') ? authorization.slice(7) : '';
-  const userId = token ? verifyToken(token, secret) : '';
+  const userId = token ? await verifyToken(token, secret) : '';
   if (!userId) throw httpError(401, 'Token tidak valid');
   const user = currentState.users.find((item) => item.id === userId);
   if (!user || user.status !== 'active') throw httpError(401, 'Session tidak valid');
   return user;
 }
 
-function signToken(userId: string, _secret?: string) {
-  const timestamp = Date.now();
-  const random = Math.random().toString(36).slice(2);
-  return `${userId}.${timestamp}.${random}`;
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+
+function requireAuthSecret(secret?: string) {
+  if (!secret || secret.length < 32) throw new Error('AUTH_SECRET belum dikonfigurasi dengan aman');
+  return secret;
 }
 
-function verifyToken(token: string, _secret?: string) {
+async function hmac(payload: string, secret?: string) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(requireAuthSecret(secret)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
+  return btoa(String.fromCharCode(...new Uint8Array(signature))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function signToken(userId: string, secret?: string) {
+  const issuedAt = Date.now();
+  const nonce = crypto.randomUUID();
+  const payload = `${userId}.${issuedAt}.${nonce}`;
+  return `${payload}.${await hmac(payload, secret)}`;
+}
+
+async function verifyToken(token: string, secret?: string) {
   const parts = token.split('.');
-  return parts.length >= 3 ? parts[0] : '';
+  if (parts.length !== 4) return '';
+  const [userId, issuedAtRaw, nonce, suppliedSignature] = parts;
+  const issuedAt = Number(issuedAtRaw);
+  if (!userId || !nonce || !Number.isFinite(issuedAt) || issuedAt > Date.now() + 60_000 || Date.now() - issuedAt > TOKEN_TTL_MS) return '';
+  const expectedSignature = await hmac(`${userId}.${issuedAtRaw}.${nonce}`, secret);
+  if (suppliedSignature.length !== expectedSignature.length) return '';
+  let mismatch = 0;
+  for (let index = 0; index < suppliedSignature.length; index += 1) mismatch |= suppliedSignature.charCodeAt(index) ^ expectedSignature.charCodeAt(index);
+  return mismatch === 0 ? userId : '';
 }
 
 function requireRole(user: User, roles: Role[]) {
@@ -664,23 +990,17 @@ function hashPassword(password: string) {
   return `demo-hash:${password}`;
 }
 
-const knownPasswordHashes: Record<string, string> = {
-  password: '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8',
-  minbeef: '136d3a96cd9a0977941f8384b83d6cac93c984f6f233bb9d71aa3eefad9ad6f0',
-  mitrawahyubeef: '2862ae49e05e2b5c76d20d348bf41d4ac203b01dce9dca6ce6302272a6554832',
-  wahyubeef: '62e005f8eedafada91e509c342ffaefb1c06ec79484610d10189b30e418a626c',
-};
-
-function verifyPassword(user: User, password: string, env?: Env) {
+async function verifyPassword(user: User, password: string, env?: Env) {
   const allowDemoLogin = env?.ALLOW_DEMO_LOGIN === 'true';
-  if (user.passwordHash?.startsWith('demo-hash:')) return user.passwordHash === hashPassword(password);
-  if (user.passwordHash) return knownPasswordHashes[password] === user.passwordHash;
+  if (user.passwordHash) return verifyStoredPassword(user.passwordHash, password);
   const fallback = user.email.endsWith('@mitra.wahyubeef.local') ? 'mitrawahyubeef' : allowDemoLogin ? defaultPasswordForUser(user) : undefined;
   return Boolean(fallback) && fallback === password;
 }
 
 function ensureMitraState(currentState: AppState) {
-  return syncProductCatalogPrices(syncProductCatalogImages(currentState));
+  const nextState = syncProductCatalogPrices(syncProductCatalogImages(currentState));
+  backfillApprovedPartnerRegistrations(nextState);
+  return nextState;
 }
 
 
@@ -711,10 +1031,11 @@ function normalizePhone(value?: string) {
   return digits;
 }
 
-function imageExtension(contentType: string) {
-  if (contentType.includes('png')) return 'png';
-  if (contentType.includes('webp')) return 'webp';
-  return 'jpg';
+function detectProfileImage(bytes: Uint8Array) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { contentType: 'image/jpeg', extension: 'jpg' } as const;
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return { contentType: 'image/png', extension: 'png' } as const;
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return { contentType: 'image/webp', extension: 'webp' } as const;
+  return null;
 }
 
 function buildPartnerRegistration(body: Record<string, string>) {
@@ -764,16 +1085,105 @@ function clean(value?: string) {
   return String(value ?? '').replace(/\s+/g, ' ').trim();
 }
 
+function backfillApprovedPartnerRegistrations(draft: AppState) {
+  for (const registration of draft.partnerRegistrations ?? []) {
+    if (registration.status !== 'approved') continue;
+    const hasPartner = draft.partners.some((partner) => partner.id === `p-${registration.id}` || partner.phone === registration.phone || (!!registration.email && partner.email.toLowerCase() === registration.email.toLowerCase()));
+    if (!hasPartner) {
+      const created = approvePartnerRegistration(draft, registration);
+      draft.auditLogs.unshift({ id: `audit-registration-backfill-${Date.now()}-${registration.id}`, actorUserId: 'system', action: 'PARTNER_REGISTRATION_APPROVED_BACKFILLED', entityType: 'partnerRegistration', entityId: registration.id, newValue: created, timestamp: new Date().toISOString() });
+    }
+  }
+}
+
+function approvePartnerRegistration(draft: AppState, registration: PartnerRegistrationSubmission) {
+  const existingPartner = draft.partners.find((partner) => partner.phone === registration.phone || (!!registration.email && partner.email.toLowerCase() === registration.email.toLowerCase()));
+  const existingUser = draft.users.find((user) => normalizePhone(user.phone) === normalizePhone(registration.phone) || (!!registration.email && user.email.toLowerCase() === registration.email.toLowerCase()));
+  const tier = tierForRegistration(draft, registration);
+  const timestamp = Date.now();
+  const email = registration.email || `${normalizePhone(registration.phone) || `mitra${timestamp}`}@mitra.wahyubeef.local`;
+  const userId = existingUser?.id || `u-${registration.id}`;
+  const partnerId = existingPartner?.id || `p-${registration.id}`;
+  if (existingUser) {
+    existingUser.name = registration.ownerName;
+    existingUser.email = existingUser.email || email;
+    existingUser.phone = registration.phone;
+    existingUser.role = 'partner';
+    existingUser.status = 'active';
+    existingUser.passwordHash = existingUser.passwordHash || hashPassword(defaultPartnerPassword(registration));
+  } else {
+    draft.users.unshift({ id: userId, name: registration.ownerName, email, phone: registration.phone, role: 'partner', status: 'active', passwordHash: hashPassword(defaultPartnerPassword(registration)) });
+  }
+  if (existingPartner) {
+    existingPartner.userId = userId;
+    existingPartner.tierId = tier.id;
+    existingPartner.partnerCode = existingPartner.partnerCode || nextPartnerCode(draft, tier.code);
+    existingPartner.businessName = registration.businessName;
+    existingPartner.contactPerson = registration.ownerName;
+    existingPartner.phone = registration.phone;
+    existingPartner.email = email;
+    existingPartner.address = registration.address;
+    existingPartner.city = registration.city;
+    existingPartner.province = registration.province;
+    existingPartner.paymentTermDays = defaultPaymentTermDays(tier.code);
+    existingPartner.creditLimit = defaultCreditLimit(tier.code);
+    existingPartner.status = 'active';
+  } else {
+    draft.partners.unshift({ id: partnerId, userId, tierId: tier.id, partnerCode: nextPartnerCode(draft, tier.code), businessName: registration.businessName, contactPerson: registration.ownerName, phone: registration.phone, email, address: registration.address, city: registration.city, province: registration.province, creditLimit: defaultCreditLimit(tier.code), paymentTermDays: defaultPaymentTermDays(tier.code), status: 'active' });
+  }
+  return { partnerId, userId };
+}
+
+function tierForRegistration(draft: AppState, registration: PartnerRegistrationSubmission) {
+  const interest = String(registration.interestedTier ?? '').toLowerCase();
+  const code = interest.includes('distributor') ? 'DISTRIBUTOR' : interest.includes('agen') ? 'AGEN' : 'RESELLER';
+  return draft.tiers.find((tier) => tier.code === code) || draft.tiers.find((tier) => tier.code === 'RESELLER') || draft.tiers[0];
+}
+
+function nextPartnerCode(draft: AppState, tierCode: string) {
+  const letter = tierCode === 'DISTRIBUTOR' ? 'D' : tierCode === 'AGEN' ? 'A' : 'R';
+  const prefix = `MWB-${letter}-`;
+  const legacyPrefix = `MITRA-${letter}-`;
+  const maxNumber = draft.partners.reduce((max, partner) => {
+    const code = partner.partnerCode || '';
+    const value = code.startsWith(prefix) ? Number(code.slice(prefix.length)) : code.startsWith(legacyPrefix) ? Number(code.slice(legacyPrefix.length)) : 0;
+    return Number.isFinite(value) ? Math.max(max, value) : max;
+  }, 0);
+  return `${prefix}${String(maxNumber + 1).padStart(3, '0')}`;
+}
+
+function defaultPaymentTermDays(tierCode: string) {
+  if (tierCode === 'DISTRIBUTOR') return 14;
+  if (tierCode === 'AGEN') return 7;
+  return 0;
+}
+
+function defaultCreditLimit(tierCode: string) {
+  if (tierCode === 'DISTRIBUTOR') return 25_000_000;
+  if (tierCode === 'AGEN') return 12_000_000;
+  return 3_000_000;
+}
+
+function defaultPartnerPassword(registration: PartnerRegistrationSubmission) {
+  const phone = normalizePhone(registration.phone);
+  return phone.length >= 8 ? phone : 'mitrawahyubeef';
+}
+
+function publicUser(user: User) {
+  const { passwordHash: _passwordHash, ...safeUser } = user;
+  return safeUser;
+}
+
 function filteredStateForUser(currentState: AppState, userId: string) {
   const user = currentState.users.find((item) => item.id === userId)!;
-  if (user.role !== 'partner') return { ...currentState, leaderboardRows: getLeaderboard(currentState).slice(0, 10) };
+  if (user.role !== 'partner') return { ...currentState, users: currentState.users.map(publicUser) };
   const partner = currentState.partners.find((item) => item.userId === user.id);
-  if (!partner) return { ...currentState, partners: [], orders: [], invoices: [], deliveryNotes: [], payments: [], auditLogs: [], accountingEvents: [] };
+  if (!partner) return { ...currentState, users: [publicUser(user)], partners: [], orders: [], invoices: [], deliveryNotes: [], payments: [], auditLogs: [], accountingEvents: [] };
   const orderIds = new Set(currentState.orders.filter((item) => item.partnerId === partner.id).map((item) => item.id));
   const invoiceIds = new Set(currentState.invoices.filter((item) => item.partnerId === partner.id).map((item) => item.id));
   return {
     ...currentState,
-    users: [user],
+    users: [publicUser(user)],
     partners: [partner],
     leaderboardRows: getLeaderboard(currentState).slice(0, 10),
     orders: currentState.orders.filter((item) => item.partnerId === partner.id),
@@ -786,8 +1196,17 @@ function filteredStateForUser(currentState: AppState, userId: string) {
   };
 }
 
-function httpError(status: number, message: string) {
-  const error = new Error(message) as Error & { status?: number };
-  error.status = status;
-  return error;
+class HttpError extends Error {
+  constructor(readonly status: number, message: string, readonly headers?: HeadersInit) {
+    super(message);
+    this.name = 'HttpError';
+  }
+}
+
+function isHttpError(error: unknown): error is HttpError {
+  return error instanceof HttpError;
+}
+
+function httpError(status: number, message: string, headers?: HeadersInit) {
+  return new HttpError(status, message, headers);
 }
