@@ -133,6 +133,7 @@ export const productCatalogImageUrlById: Record<string, string> = {
   "prd-prs-035": "https://drive.google.com/thumbnail?id=1yfjY3W27ffztpzx6Ez1tj7UsAfbCqbR1&sz=w1000",
   "prd-prs-036": "https://drive.google.com/thumbnail?id=1xV-Tp7sFFIEDvqZLG9EaN4JSnQCGzWOG&sz=w1000",
   "prd-prs-037": "/assets/products/custom/authentic-rendang.png",
+  "prd-prs-038": "/assets/products/custom/beef-jerky-50gr.png",
   "prd-sfd-001": "/assets/products/custom/dori-fillet.png",
   "prd-sfd-002": "/assets/products/custom/salmon-fillet.png"
 };
@@ -151,6 +152,7 @@ export function syncProductCatalogPrices<T extends { products: Product[]; prices
   const latestProducts = new Map(latest.products.map((product) => [product.id, product]));
   const latestPrices = new Map(latest.prices.map((price) => [`${price.productId}:${price.tierId}`, price]));
 
+  const existingProductIds = new Set(state.products.map((product) => product.id));
   state.products = state.products.map((product) => {
     const latestProduct = latestProducts.get(product.id);
     if (!latestProduct) return product;
@@ -160,6 +162,9 @@ export function syncProductCatalogPrices<T extends { products: Product[]; prices
       retailPrice: latestProduct.retailPrice,
     };
   });
+  for (const latestProduct of latest.products) {
+    if (!existingProductIds.has(latestProduct.id)) state.products.push(latestProduct);
+  }
 
   const existingKeys = new Set(state.prices.map((price) => `${price.productId}:${price.tierId}`));
   state.prices = state.prices.map((price) => {
@@ -296,6 +301,7 @@ export function createSeedState(): AppState {
     { id: 'prd-prs-035', sku: 'WB-PRS-035', name: 'Beef Patty', categoryId: 'cat-processed-meat', size: '200 GR', distributor: 35000, agen: 42500, reseller: 47500, retail: 52000 },
     { id: 'prd-prs-036', sku: 'WB-PRS-036', name: 'Sosis Sapi', categoryId: 'cat-processed-meat', size: '5 POTONG', distributor: 45000, agen: 52500, reseller: 57500, retail: 62000 },
     { id: 'prd-prs-037', sku: 'WB-PRS-037', name: 'Authentic Rendang', categoryId: 'cat-processed-meat', size: '250 GR', distributor: 65000, agen: 72500, reseller: 77500, retail: 82000 },
+    { id: 'prd-prs-038', sku: 'WB-PRS-038', name: 'Beef Jerky', categoryId: 'cat-processed-meat', size: '50 GR', distributor: 55000, agen: 62500, reseller: 67500, retail: 72000 },
     { id: 'prd-sfd-001', sku: 'WB-SFD-001', name: 'Dori Fillet', categoryId: 'cat-seafood-series', size: '500 GR', distributor: 35000, agen: 42500, reseller: 47500, retail: 52000 },
     { id: 'prd-sfd-002', sku: 'WB-SFD-002', name: 'Salmon Fillet', categoryId: 'cat-seafood-series', size: '200 GR', distributor: 70000, agen: 77500, reseller: 82500, retail: 87000 },
     { id: 'prd-sfd-003', sku: 'WB-SFD-003', name: 'Tengiri Fillet', categoryId: 'cat-seafood-series', size: '250 GR', distributor: 40000, agen: 42500, reseller: 52500 },
@@ -435,7 +441,7 @@ export function createSeedState(): AppState {
     sku: item.sku,
     name: item.name,
     categoryId: item.categoryId,
-    description: `Wahyu Beef ${item.name} kemasan ${item.size}.`,
+    description: item.id === 'prd-prs-038' ? '' : `Wahyu Beef ${item.name} kemasan ${item.size}.`,
     unit: item.size,
     imageUrl: productCatalogImageUrlById[item.id] ?? productImageByName[item.name],
     minimumOrderQty: 1,

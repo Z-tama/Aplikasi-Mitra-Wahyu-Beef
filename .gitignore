@@ -40,3 +40,13 @@ data/*.json
 server-runtime/
 tmp/
 core.*
+
+# Database backups and live-sync snapshots (contain PII/password hashes)
+backups/
+.live-sync/
+.brv/
+
+# Local tool caches
+.config/
+.npm/
+.wrangler/

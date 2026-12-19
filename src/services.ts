@@ -248,7 +248,7 @@ export function updateOrderShipping(state: AppState, actor: User, orderId: strin
   order.packingQuantity = packingQuantity;
   order.trackingNumber = input.trackingNumber?.trim() || undefined;
   order.trackingReceiptUrl = input.trackingReceiptUrl?.trim() || undefined;
-  order.grandTotal = order.subtotal - order.discountTotal + order.taxTotal + (order.shippingCost ?? 0) + (order.packingFee ?? 0);
+  order.grandTotal = order.subtotal + order.taxTotal + (order.shippingCost ?? 0) + (order.packingFee ?? 0);
   audit(state, actor.id, 'ORDER_SHIPPING_UPDATED', 'order', orderId, oldValue, { shippingCost: order.shippingCost, packingFee: order.packingFee, packingType: order.packingType, packingQuantity: order.packingQuantity, trackingNumber: order.trackingNumber, trackingReceiptUrl: order.trackingReceiptUrl, grandTotal: order.grandTotal });
   return order;
 }
@@ -285,7 +285,7 @@ export function updateOrderQc(state: AppState, actor: User, orderId: string, inp
       : firstActivePackaging?.productId.includes('medium') ? 'medium_styrofoam'
         : firstActivePackaging?.productId.includes('large') ? 'large_styrofoam'
           : order.packingType;
-  order.grandTotal = order.subtotal - order.discountTotal + order.taxTotal + (order.shippingCost ?? 0) + (order.packingFee ?? 0);
+  order.grandTotal = order.subtotal + order.taxTotal + (order.shippingCost ?? 0) + (order.packingFee ?? 0);
   const newValue = {
     subtotal: order.subtotal,
     packingFee: order.packingFee,
@@ -328,7 +328,7 @@ export function cancelPartnerOrder(state: AppState, actor: User, orderId: string
 export function createInvoice(state: AppState, actor: User, orderId: string): Invoice {
   const order = state.orders.find((item) => item.id === orderId);
   if (!order) throw new Error('Order tidak ditemukan');
-  if (order.status === 'cancelled') throw new Error('Invoice tidak boleh dibuat untuk order cancelled');
+  if (!['shipped', 'delivered'].includes(order.status)) throw new Error('Order belum dapat dibuatkan invoice');
   const existing = state.invoices.find((item) => item.orderId === orderId && item.status !== 'void');
   if (existing) return existing;
   const partner = state.partners.find((item) => item.id === order.partnerId);
@@ -361,6 +361,7 @@ export function recordPayment(state: AppState, actor: User, invoiceId: string, a
   const invoice = state.invoices.find((item) => item.id === invoiceId);
   if (!invoice) throw new Error('Invoice tidak ditemukan');
   if (invoice.status === 'void') throw new Error('Invoice void tidak bisa dibayar');
+  if (!Number.isFinite(amount)) throw new Error('Nominal pembayaran tidak valid');
   if (amount <= 0) throw new Error('Nominal pembayaran harus positif');
   if (amount > invoice.amountDue) throw new Error('Pembayaran melebihi outstanding');
   const payment: Payment = { id: `pay-${Date.now()}`, invoiceId, paymentDate: todayIso(), amount, method, referenceNumber, receivedBy: actor.id };
